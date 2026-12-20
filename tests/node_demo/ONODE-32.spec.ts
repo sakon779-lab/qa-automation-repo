@@ -33,6 +33,10 @@ import { test, expect } from "../../resources/playwright/fixtures";
  * `expires_at`, computed on read from created_at + months (ISO-8601 UTC). The rows' field lists
  * are asserted with toMatchObject and the new field is checked for presence and shape, so the
  * masking contract is unchanged.
+ *
+ * AMENDED by ONODE-88 B12 (TC-004/TC-005/TC-006/TC-007): the plate field is now MASKED with the
+ * same maskTxnId helper — the stored plate returns '****' + its last 2 characters and the clear
+ * stored plate never appears in the body.
  */
 const RECONCILIATION_TOKEN = "qa-reconciliation-token";
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -59,7 +63,7 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
     expect(await res.json()).toEqual({ detail: "pass not found" });
   });
 
-  test("TC-004 long stored txn_id 'txn_<dynamic_id>up' is masked to '****up'", async ({ api, db, dynamicId }) => {
+  test("TC-004 long stored txn_id 'txn_<dynamic_id>up' is masked to '****up' and plate 'ABC123' to '****23'", async ({ api, db, dynamicId }) => {
     const txnId = `txn_${dynamicId}up`;
     await db.exec(
       `INSERT INTO passes (id, vehicle, months, plate, price, txn_id, status) ` +
@@ -73,7 +77,7 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
         id: dynamicId,
         vehicle: "car",
         months: 3,
-        plate: "ABC123",
+        plate: "****23",
         price: 4500,
         currency: "THB",
         txn_id: "****up",
@@ -84,6 +88,8 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
       expect(body.expires_at).toMatch(ISO_UTC);
       // The SEC-ONODE-29-1 replay value is never returned clear.
       expect(JSON.stringify(body)).not.toContain(txnId);
+      // ONODE-88 B12: the clear stored plate never appears in the body.
+      expect(JSON.stringify(body)).not.toContain("ABC123");
 
       expect(await db.value(`SELECT count(*) FROM passes WHERE id = ${dynamicId}`)).toBe(1);
     } finally {
@@ -91,7 +97,7 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
     }
   });
 
-  test("TC-005 3-char stored txn_id 'abc' is masked to '****bc'", async ({ api, db, dynamicId }) => {
+  test("TC-005 3-char stored txn_id 'abc' is masked to '****bc' and plate 'ZZ7777' to '****77'", async ({ api, db, dynamicId }) => {
     // The value must be EXACTLY 'abc' (masking length boundary): clear any leftover row from a
     // dead run before inserting, so the UNIQUE passes_txn_id index cannot reject the seed.
     await db.exec(`DELETE FROM passes WHERE txn_id = 'abc';`);
@@ -107,7 +113,7 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
         id: dynamicId,
         vehicle: "car",
         months: 1,
-        plate: "ZZ7777",
+        plate: "****77",
         price: 500,
         currency: "THB",
         txn_id: "****bc",
@@ -116,6 +122,8 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
       // ONODE-58: the read also reports expires_at, computed on read (never stored).
       expect(typeof body.expires_at).toBe("string");
       expect(body.expires_at).toMatch(ISO_UTC);
+      // ONODE-88 B12: the clear stored plate never appears in the body.
+      expect(JSON.stringify(body)).not.toContain("ZZ7777");
 
       expect(await db.value(`SELECT count(*) FROM passes WHERE id = ${dynamicId}`)).toBe(1);
     } finally {
@@ -123,7 +131,7 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
     }
   });
 
-  test("TC-006 2-char stored txn_id 'ab' is returned unchanged (length <= 2 is not masked)", async ({ api, db, dynamicId }) => {
+  test("TC-006 2-char stored txn_id 'ab' is returned unchanged (length <= 2 is not masked) and plate 'MM999' to '****99'", async ({ api, db, dynamicId }) => {
     // The value must be EXACTLY 'ab' (masking length boundary): clear any leftover row from a
     // dead run before inserting, so the UNIQUE passes_txn_id index cannot reject the seed.
     await db.exec(`DELETE FROM passes WHERE txn_id = 'ab';`);
@@ -139,7 +147,7 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
         id: dynamicId,
         vehicle: "motorcycle",
         months: 2,
-        plate: "MM999",
+        plate: "****99",
         price: 1200,
         currency: "THB",
         txn_id: "ab",
@@ -148,6 +156,8 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
       // ONODE-58: the read also reports expires_at, computed on read (never stored).
       expect(typeof body.expires_at).toBe("string");
       expect(body.expires_at).toMatch(ISO_UTC);
+      // ONODE-88 B12: the clear stored plate never appears in the body.
+      expect(JSON.stringify(body)).not.toContain("MM999");
 
       expect(await db.value(`SELECT count(*) FROM passes WHERE id = ${dynamicId}`)).toBe(1);
     } finally {
@@ -155,7 +165,7 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
     }
   });
 
-  test("TC-007 every non-txn_id field is unchanged while txn_id 'txn_<dynamic_id>-1' is masked to '****-1'", async ({ api, db, dynamicId }) => {
+  test("TC-007 every non-txn_id field is unchanged while txn_id 'txn_<dynamic_id>-1' is masked to '****-1' and plate 'ABC123' to '****23'", async ({ api, db, dynamicId }) => {
     const txnId = `txn_${dynamicId}-1`;
     await db.exec(
       `INSERT INTO passes (id, vehicle, months, plate, price, txn_id, status) ` +
@@ -169,7 +179,7 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
         id: dynamicId,
         vehicle: "car",
         months: 3,
-        plate: "ABC123",
+        plate: "****23",
         price: 4500,
         currency: "THB",
         txn_id: "****-1",
@@ -179,6 +189,8 @@ test.describe("ONODE-32 — GET /passes/{id} masks txn_id", () => {
       expect(typeof body.expires_at).toBe("string");
       expect(body.expires_at).toMatch(ISO_UTC);
       expect(JSON.stringify(body)).not.toContain(txnId);
+      // ONODE-88 B12: the clear stored plate never appears in the body.
+      expect(JSON.stringify(body)).not.toContain("ABC123");
 
       expect(await db.value(`SELECT count(*) FROM passes WHERE id = ${dynamicId}`)).toBe(1);
     } finally {

@@ -31,6 +31,10 @@ import { test, expect } from "../../resources/playwright/fixtures";
  * constant 'txn_1' … 'txn_8'. Since ONODE-23 the txn_id column is UNIQUE, so a constant mocked
  * id collides with any parallel test that mocks the same value (the second gets 409). TC-014
  * keeps a fixed '_6' suffix after the dynamic id so the masked GET body stays '****_6'.
+ *
+ * AMENDED by ONODE-88 B12 (TC-014): the plate field is now MASKED with the same maskTxnId
+ * helper — the stored plate 'AB1234' returns '****34' and the clear stored plate never appears
+ * in the GET response body.
  */
 
 /** MockServer records a request body as a typed wrapper ({ type, json, rawBytes, ... }); unwrap it. */
@@ -251,9 +255,11 @@ test.describe("ONODE-8 — buy a monthly pass (POST /passes, GET /passes/{id})",
     }
   });
 
-  test("TC-014 GET /passes/{id} returns the same body as the POST 201 except the masked txn_id", async ({ api, db, mock, dynamicId }) => {
+  test("TC-014 GET /passes/{id} returns the same body as the POST 201 except the masked txn_id and masked plate", async ({ api, db, mock, dynamicId }) => {
     // AMENDED by ONODE-38: the mocked txn_id is this test's own, with a fixed '_6' suffix so the
     // masked GET body stays '****_6' (last 2 chars of 'txn_<dynamic_id>_6').
+    // AMENDED by ONODE-88 B12: the GET leg also returns the MASKED plate '****34' (last 2 chars
+    // of the stored 'AB1234'), never the clear stored plate.
     const txnId = `txn_${dynamicId}_6`;
     await mock.arm("POST", "/charge", 200, { status: "SUCCESS", txn_id: txnId });
     try {
@@ -274,15 +280,18 @@ test.describe("ONODE-8 — buy a monthly pass (POST /passes, GET /passes/{id})",
 
       const fetched = await api.get(`/passes/${createdBody.id}`);
       expect(fetched.status()).toBe(200);
-      expect(await fetched.json()).toMatchObject({
+      const fetchedBody = await fetched.json();
+      expect(fetchedBody).toMatchObject({
         vehicle: "car",
         months: 6,
-        plate: "AB1234",
+        plate: "****34",
         price: 8100,
         currency: "THB",
         txn_id: "****_6",
         status: "ACTIVE",
       });
+      // ONODE-88 B12: the clear stored plate never appears in the GET response body.
+      expect(JSON.stringify(fetchedBody)).not.toContain("AB1234");
 
       expect(await db.value(`SELECT count(*) FROM passes WHERE txn_id = '${txnId}'`)).toBe(1);
     } finally {
