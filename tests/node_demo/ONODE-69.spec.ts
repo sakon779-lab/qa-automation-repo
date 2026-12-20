@@ -13,6 +13,10 @@ import { test, expect } from "../../resources/playwright/fixtures";
  * of POST /passes is unchanged — is proven by arming the gateway SUCCESS stub with this test's
  * own txn_id (the same way every other POST /passes row in this suite does), then asserting the
  * delivered 201 body and the stored row.
+ *
+ * AMENDED by ONODE-88 B12 (TC-005): the plate field is now MASKED with the same maskTxnId
+ * helper — the stored plate 'P<dynamic_id>' returns '****' + its last 2 characters and the clear
+ * stored plate never appears in the body.
  */
 test.describe("ONODE-69 — pass API unchanged after the startup path stopped creating tables", () => {
   test("TC-004 POST /passes still creates a pass with 201 and the delivered response shape", async ({
@@ -41,12 +45,13 @@ test.describe("ONODE-69 — pass API unchanged after the startup path stopped cr
     }
   });
 
-  test("TC-005 GET /passes/{id} still reads a pass back with the delivered 200 body and masked txn_id", async ({
+  test("TC-005 GET /passes/{id} still reads a pass back with the delivered 200 body, txn_id masked and plate masked", async ({
     api,
     db,
     dynamicId,
   }) => {
     const plate = `P${dynamicId}`;
+    const maskedPlate = `****${plate.slice(-2)}`;
     const txnId = `txn_${dynamicId}XY`;
 
     await db.exec(
@@ -58,7 +63,9 @@ test.describe("ONODE-69 — pass API unchanged after the startup path stopped cr
 
       expect(res.status()).toBe(200);
       const body = await res.json();
-      expect(body).toMatchObject({ plate, txn_id: "****XY" });
+      expect(body).toMatchObject({ plate: maskedPlate, txn_id: "****XY" });
+      // ONODE-88 B12: the clear stored plate never appears in the body.
+      expect(JSON.stringify(body)).not.toContain(plate);
     } finally {
       await db.exec(`DELETE FROM passes WHERE plate = '${plate}';`);
     }

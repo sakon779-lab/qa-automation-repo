@@ -19,6 +19,10 @@ import { test, expect } from "../../resources/playwright/fixtures";
  * AMENDED by ONODE-58 (TC-006): the by-id read now also returns `expires_at`, computed on read
  * from created_at + months (ISO-8601 UTC). The row's field list is asserted with toMatchObject
  * and the new field is checked for presence and shape, so the ONODE-10 contract is unchanged.
+ *
+ * AMENDED by ONODE-88 B12 (TC-006): the plate field is now MASKED with the same maskTxnId
+ * helper — stored plate 'ABC123' returns '****23' and the clear stored plate never appears in
+ * the body.
  */
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
@@ -53,7 +57,7 @@ test.describe("ONODE-10 — GET /passes/{id} id validation and read-back", () =>
     expect(await res.json()).toEqual({ detail: "pass not found" });
   });
 
-  test("TC-006 existing in-range id → 200 with the stored pass body, txn_id masked to '****_1'", async ({ api, db, dynamicId }) => {
+  test("TC-006 existing in-range id → 200 with the stored pass body, txn_id masked to '****_1' and plate masked to '****23'", async ({ api, db, dynamicId }) => {
     const txnId = `txn_${dynamicId}_1`;
     await db.exec(
       `INSERT INTO passes (id, vehicle, months, plate, price, txn_id, status) ` +
@@ -67,7 +71,7 @@ test.describe("ONODE-10 — GET /passes/{id} id validation and read-back", () =>
         id: dynamicId,
         vehicle: "car",
         months: 3,
-        plate: "ABC123",
+        plate: "****23",
         price: 4500,
         currency: "THB",
         txn_id: "****_1",
@@ -76,8 +80,9 @@ test.describe("ONODE-10 — GET /passes/{id} id validation and read-back", () =>
       // ONODE-58: the read also reports expires_at, computed on read (never stored).
       expect(typeof body.expires_at).toBe("string");
       expect(body.expires_at).toMatch(ISO_UTC);
-      // The clear stored value MUST NOT appear anywhere in the response body.
+      // The clear stored values MUST NOT appear anywhere in the response body.
       expect(JSON.stringify(body)).not.toContain(txnId);
+      expect(JSON.stringify(body)).not.toContain("ABC123");
 
       expect(await db.value(`SELECT count(*) FROM passes WHERE id = ${dynamicId}`)).toBe(1);
     } finally {

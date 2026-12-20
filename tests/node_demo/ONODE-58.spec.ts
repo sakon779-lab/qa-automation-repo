@@ -16,12 +16,17 @@ import { test, expect } from "../../resources/playwright/fixtures";
  * ONODE-64 retired TC-009 (the "passes table unavailable → 500" row): it proved a fault-only
  * error by renaming the shared `passes` table, which made every parallel test touching `passes`
  * fail at random. That obligation is proven at the unit layer by this card's own unit tests.
+ *
+ * AMENDED by ONODE-88 B12 (TC-001/TC-004): the plate field is now MASKED with the same maskTxnId
+ * helper — the stored plate 'P<dynamic_id>' returns '****' + its last 2 characters and the clear
+ * stored plate never appears in the body.
  */
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 test.describe("ONODE-58 — GET /passes/{id} expires_at and EXPIRED status", () => {
-  test("TC-001 a freshly bought pass reads ACTIVE with expires_at in the future", async ({ api, db, dynamicId }) => {
+  test("TC-001 a freshly bought pass reads ACTIVE with expires_at in the future and the plate masked", async ({ api, db, dynamicId }) => {
     const plate = `P${dynamicId}`;
+    const maskedPlate = `****${plate.slice(-2)}`;
     const txnId = `txn_${dynamicId}`;
     await db.exec(
       `INSERT INTO passes (id, vehicle, months, plate, price, txn_id, status, created_at) ` +
@@ -35,7 +40,7 @@ test.describe("ONODE-58 — GET /passes/{id} expires_at and EXPIRED status", () 
         id: dynamicId,
         vehicle: "car",
         months: 2,
-        plate,
+        plate: maskedPlate,
         price: 3000,
         currency: "THB",
         status: "ACTIVE",
@@ -43,6 +48,8 @@ test.describe("ONODE-58 — GET /passes/{id} expires_at and EXPIRED status", () 
       expect(typeof body.expires_at).toBe("string");
       expect(body.expires_at).toMatch(ISO_UTC);
       expect(new Date(body.expires_at).getTime()).toBeGreaterThan(Date.now());
+      // ONODE-88 B12: the clear stored plate never appears in the body.
+      expect(JSON.stringify(body)).not.toContain(plate);
 
       expect(await db.value(`SELECT status FROM passes WHERE id = ${dynamicId}`)).toBe("ACTIVE");
     } finally {
@@ -95,8 +102,9 @@ test.describe("ONODE-58 — GET /passes/{id} expires_at and EXPIRED status", () 
     }
   });
 
-  test("TC-004 every ONODE-10 field is unchanged alongside the new expires_at, txn_id still masked", async ({ api, db, dynamicId }) => {
+  test("TC-004 every ONODE-10 field is unchanged alongside the new expires_at, txn_id still masked and plate masked", async ({ api, db, dynamicId }) => {
     const plate = `P${dynamicId}`;
+    const maskedPlate = `****${plate.slice(-2)}`;
     const txnId = `txn_${dynamicId}`;
     await db.exec(
       `INSERT INTO passes (id, vehicle, months, plate, price, txn_id, status, created_at) ` +
@@ -110,7 +118,7 @@ test.describe("ONODE-58 — GET /passes/{id} expires_at and EXPIRED status", () 
         id: dynamicId,
         vehicle: "car",
         months: 2,
-        plate,
+        plate: maskedPlate,
         price: 3000,
         currency: "THB",
         status: "ACTIVE",
@@ -118,6 +126,8 @@ test.describe("ONODE-58 — GET /passes/{id} expires_at and EXPIRED status", () 
       expect(typeof body.txn_id).toBe("string");
       expect(body.txn_id).not.toBe(txnId);
       expect(body).toHaveProperty("expires_at");
+      // ONODE-88 B12: the clear stored plate never appears in the body.
+      expect(JSON.stringify(body)).not.toContain(plate);
 
       expect(await db.value(`SELECT count(*) FROM passes WHERE id = ${dynamicId}`)).toBe(1);
     } finally {
