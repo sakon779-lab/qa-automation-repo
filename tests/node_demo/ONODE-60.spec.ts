@@ -22,6 +22,11 @@ import { test, expect } from "../../resources/playwright/fixtures";
  * shared and the suite is fully parallel, so the purity assertion is made on THIS test's own
  * suspicious entry and on the list's stability, never on the global `checked` count (another
  * test's insert between the two calls would move it — ONODE-16's "ห้ามเทียบจำนวนรวม" rule).
+ *
+ * AMENDED by ONODE-94 (TC-022): payment_attempts holds ONE row per gateway CALL, not per txn_id.
+ * The two-call row therefore asserts TWO payment_attempts rows for the canonical txn_id — one
+ * 'SUCCESS' from the 201 call and one 'MISMATCH' from the 409 call — isolating the 409 call's
+ * row by outcome, never by a bare count(*) WHERE txn_id = canonical = 1.
  */
 test.describe("ONODE-60 — canonical (trimmed) gateway txn_id as the idempotency key", () => {
   // TC-001 — E1/B4/X2: 'txn-<id>' then ' txn-<id> ' with a DIFFERENT plate -> 409, one row
@@ -425,8 +430,13 @@ test.describe("ONODE-60 — gateway outcomes, framework guards and DB backstops"
     }
   });
 
-  // TC-022 — E1/B4: the four-field binding fires on the CANONICAL key — a 409 writes exactly one
-  // payment_attempts MISMATCH row carrying the canonical txn_id and no second passes row
+  // TC-022 — E1/B4 under ONODE-94: the four-field binding still fires on the CANONICAL key —
+  // first call stores txn_id 'txn-<id>' for plate 'W<id>'; the second call with the SAME txn_id
+  // padded (' txn-<id> ') and a DIFFERENT plate answers 409. ONODE-94 B6: payment_attempts holds
+  // ONE row per gateway CALL, not per txn_id — this case makes TWO gateway calls sharing the
+  // canonical txn_id, so payment_attempts holds TWO rows for that txn_id: one 'SUCCESS' from the
+  // 201 call and one 'MISMATCH' from the 409 call (the 409 call's row is isolated by outcome,
+  // never by a bare count(*) WHERE txn_id = canonical = 1), and no second passes row.
   test("TC-022 the four-field binding fires on the canonical key and audits one MISMATCH row", async ({
     api,
     db,
@@ -462,6 +472,12 @@ test.describe("ONODE-60 — gateway outcomes, framework guards and DB backstops"
       expect(
         await db.value(
           `SELECT count(*) FROM payment_attempts WHERE txn_id = '${txnId}' AND outcome = 'MISMATCH'`,
+        ),
+      ).toBe(1);
+      expect(await db.value(`SELECT count(*) FROM payment_attempts WHERE txn_id = '${txnId}'`)).toBe(2);
+      expect(
+        await db.value(
+          `SELECT count(*) FROM payment_attempts WHERE txn_id = '${txnId}' AND outcome = 'SUCCESS'`,
         ),
       ).toBe(1);
     } finally {
