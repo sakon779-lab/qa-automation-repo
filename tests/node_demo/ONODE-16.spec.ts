@@ -18,13 +18,11 @@ import { test, expect } from "../../resources/playwright/fixtures";
  * header equal to RECONCILIATION_TOKEN; without it the endpoint answers 401. TC-012, TC-014,
  * TC-015, TC-016 and TC-017 therefore send the token on their reconciliation call.
  *
- * FINDING (CSV, TC-015): the row seeds a passes row with txn_id = '' to exercise the
- * reconciliation "blank txn_id" branch. The deployed schema forbids that state — the
- * passes_txn_id_not_blank CHECK rejects any blank txn_id (proven by the delivered ONODE-12
- * TC-014). The seed the CSV prescribes therefore cannot succeed, so the row's Post-Assertion
- * (count(*) … status = 'EXPIRED' = 1) is unreachable. The row is disputed with Athena rather than
- * having its expectation edited to match the app; the test below proves the seed is refused BY
- * NAME and that reconciliation still honours its contract.
+ * AMENDED by ONODE-96 B2/B3/B9 (TC-015): the row no longer seeds a blank txn_id (the
+ * passes_txn_id_not_blank CHECK refuses it) — it seeds a non-blank txn_id and asserts only that
+ * THIS seeded pass_id is absent from suspicious plus that the seeded row EXISTS. No global count
+ * on the shared parallel QA database, no assertion on the value of `checked`, no assertion on the
+ * length of `suspicious`.
  */
 const RECONCILIATION_TOKEN = "qa-reconciliation-token";
 
@@ -401,33 +399,44 @@ test.describe("ONODE-16 — passes purchase & reconciliation", () => {
   });
 
   // ---------------------------------------------------------------------------
-  // TC-015 — CSV seeds a non-ACTIVE (EXPIRED) pass with a blank txn_id. The schema forbids the
-  // blank txn_id regardless of status (see FINDING). Prove the seed is refused BY NAME and that
-  // reconciliation still answers 200 with its contract keys.
+  // TC-015 — REWRITTEN by ONODE-96 B2/B3/B9: reconciliation ignores a non-ACTIVE (EXPIRED) pass
+  // whose non-blank txn_id matches no payment_attempts row. The seed uses a non-blank txn_id
+  // ('txn-<dynamic_id>') because the passes_txn_id_not_blank CHECK refuses a blank one. The row
+  // asserts only that THIS seeded pass_id is absent from suspicious plus that the seeded row
+  // EXISTS — no global count on the shared parallel QA database, no assertion on the value of
+  // `checked`, no assertion on the length of `suspicious`.
   // AMENDED by ONODE-42 B1: the request carries X-Reconciliation-Token.
   // ---------------------------------------------------------------------------
-  test("TC-015 reconciliation ignores a non-ACTIVE pass: the blank-txn_id seed is refused by passes_txn_id_not_blank", async ({
+  test("TC-015 reconciliation ignores a non-ACTIVE pass whose txn_id matches no payment attempt", async ({
     api,
     db,
     dynamicId,
   }) => {
     const plate = `P${dynamicId}`.slice(0, 10);
+    const txnId = `txn-${dynamicId}`;
     try {
-      await expect(
-        db.exec(
-          `INSERT INTO passes (vehicle, months, plate, price, txn_id, status) VALUES ('car', 1, '${plate}', 1500, '', 'EXPIRED')`,
-        ),
-      ).rejects.toThrow(/passes_txn_id_not_blank/);
+      await db.exec(
+        `INSERT INTO passes (vehicle, months, plate, price, txn_id, status) VALUES ('car', 1, '${plate}', 1500, '${txnId}', 'EXPIRED')`,
+      );
 
       const res = await api.get("/passes/reconciliation", {
         headers: { "X-Reconciliation-Token": RECONCILIATION_TOKEN },
       });
+
       expect(res.status()).toBe(200);
       const body = await res.json();
-      expect(body).toHaveProperty("checked");
-      expect(body).toHaveProperty("suspicious");
+      expect(Array.isArray(body.suspicious)).toBe(true);
+      // The table is shared and the suite is parallel: assert only that THIS seeded pass_id is
+      // absent from suspicious — never the length of suspicious, never the value of checked.
+      const suspicious = body.suspicious as Array<Record<string, unknown>>;
+      expect(suspicious.some((s) => s.pass_id === dynamicId)).toBe(false);
 
-      expect(await db.value(`SELECT count(*) FROM passes WHERE plate = '${plate}'`)).toBe(0);
+      expect(
+        await db.value(
+          `SELECT count(*) FROM passes WHERE plate = '${plate}' AND status = 'EXPIRED' AND txn_id = '${txnId}'`,
+        ),
+      ).toBe(1);
+      expect(await db.value(`SELECT count(*) FROM payment_attempts WHERE txn_id = '${txnId}'`)).toBe(0);
     } finally {
       await db.exec(
         `DELETE FROM payment_attempts WHERE reference = '${plate}'; DELETE FROM passes WHERE plate = '${plate}';`,
