@@ -29,6 +29,15 @@ import { test, expect } from "../../resources/playwright/fixtures";
  * AMENDED by ONODE-88 B12 (TC-021): the GET leg also returns the MASKED plate ('****' + last 2
  * chars of the stored 'P<dynamic_id>'), never the clear stored plate, while every other field
  * is unchanged.
+ *
+ * AMENDED by ONODE-97 B1/B2 (TC-004): the GET leg now expects the plate MASKED as ONODE-88 B1
+ * delivers it ('****' + last 2 chars of the stored 'P<dynamic_id>'), never the clear plate, and
+ * the txn_id masked as ONODE-60 B9 delivers it ('****' + last 2 chars of the trimmed
+ * 'txn_<dynamic_id>'); the raw padded value ' txn_<dynamic_id> ' must appear in NEITHER response
+ * body. Per the ONODE-97 Artemis dispute, the GET leg no longer asserts 'expires_at': None — a
+ * 12-month pass legitimately carries a computed ISO-8601 UTC expiry timestamp, so the row
+ * asserts only the fields ONODE-97's Done-when names (masked plate, masked txn_id, no-leak) and
+ * leaves expires_at unasserted.
  */
 test.describe("ONODE-12 — reject a SUCCESS charge with an empty/invalid txn_id", () => {
   // TC-001 — gateway SUCCESS with txn_id '' → 502, no row (the SEC-ONODE-8-1 replay)
@@ -95,6 +104,10 @@ test.describe("ONODE-12 — reject a SUCCESS charge with an empty/invalid txn_id
   // TC-004 — AMENDED by ONODE-60 B1/B2: the gateway txn_id is trimmed to its canonical form at
   // the boundary, so the stored/echoed value is 'txn_<dynamic_id>' (NOT ' txn_<dynamic_id> '),
   // while the plate is still trimmed. motorcycle 12 months -> price 5760.
+  // AMENDED by ONODE-97 B1/B2: the GET leg returns the plate MASKED ('****' + last 2 chars of the
+  // stored 'P<dynamic_id>') and the txn_id MASKED ('****' + last 2 chars of the trimmed
+  // 'txn_<dynamic_id>'); the raw padded value must appear in NEITHER response body and the clear
+  // stored plate must not appear in the GET body. expires_at is deliberately left unasserted.
   test("TC-004 stores and echoes the canonical (trimmed) txn_id while trimming the plate", async ({
     api,
     db,
@@ -103,14 +116,18 @@ test.describe("ONODE-12 — reject a SUCCESS charge with an empty/invalid txn_id
   }) => {
     const plate = `P${dynamicId}`;
     const txnId = `txn_${dynamicId}`;
+    const paddedTxnId = ` ${txnId} `;
+    const maskedPlate = `****${plate.slice(-2)}`;
+    const maskedTxnId = `****${txnId.slice(-2)}`;
     try {
-      await mock.arm("POST", "/charge", 200, { status: "SUCCESS", txn_id: ` ${txnId} ` });
+      await mock.arm("POST", "/charge", 200, { status: "SUCCESS", txn_id: paddedTxnId });
 
       const res = await api.post("/passes", {
         data: { vehicle: "motorcycle", months: 12, plate: `  ${plate}  ` },
       });
       expect(res.status()).toBe(201);
-      expect(await res.json()).toMatchObject({
+      const createdBody = await res.json();
+      expect(createdBody).toMatchObject({
         vehicle: "motorcycle",
         months: 12,
         plate,
@@ -119,6 +136,26 @@ test.describe("ONODE-12 — reject a SUCCESS charge with an empty/invalid txn_id
         txn_id: txnId,
         status: "ACTIVE",
       });
+      // The raw padded gateway value MUST NOT appear in the POST response body.
+      expect(JSON.stringify(createdBody)).not.toContain(paddedTxnId);
+
+      const fetched = await api.get(`/passes/${createdBody.id}`);
+      expect(fetched.status()).toBe(200);
+      const fetchedBody = await fetched.json();
+      expect(fetchedBody).toMatchObject({
+        id: createdBody.id,
+        vehicle: "motorcycle",
+        months: 12,
+        plate: maskedPlate,
+        price: 5760,
+        currency: "THB",
+        txn_id: maskedTxnId,
+        status: "ACTIVE",
+      });
+      // The raw padded value MUST NOT appear in the GET response body, and neither may the
+      // clear stored plate.
+      expect(JSON.stringify(fetchedBody)).not.toContain(paddedTxnId);
+      expect(JSON.stringify(fetchedBody)).not.toContain(plate);
 
       expect(
         await db.value(
